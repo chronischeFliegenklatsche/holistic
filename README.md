@@ -53,6 +53,29 @@ sudo mount -a
 Create `services/<name>/install.sh`, add `<name>` to `services/manifest`.
 Runs as root, must be idempotent, must print `[<name>] installed and started`.
 
+A service route (`/etc/caddy/conf.d/<name>.caddy`) serves only **under its own path**
+(`handle /api/services/<name>/*`). The instance root is not a service's to take: a drop-in that
+serves without a path matcher is refused by name at `holistic setup dashboard`, and reported by
+`holistic status`.
+
+## Instance root
+
+What a host answers at `/` is the **root application of the landscape** — this dashboard — and never
+whichever service happens to have files on the host. That is declared once, in
+`services/dashboard/lib/holistic-serve.sh`, and read by everything that needs it:
+
+| | |
+|---|---|
+| Serve root | `/opt/holistic/www` — the landscape convention `/opt/<repo>/www`, the same one the delivery chain stamps into the package it builds (`web.root`), so a hand install and an unattended delivery land in one place |
+| Face present | the dashboard is served, deep links included |
+| Face missing | `503`, naming the missing dashboard. No other service's interface is served in its place, because a substitute that looks like success hides a delivery that never arrived |
+| Reported by | `./holistic status` — an `instance root` line beside the units: a running backend is not yet a reachable dashboard |
+| Proven by | `tools/verify-instance-root.sh` — builds a fixture host and measures both states against a real Caddy (no root, no effect on this host) |
+
+`sudo ./holistic setup dashboard` installs the built face there, makes it readable by its public role
+and **proves** the webserver can read it; a face that did not become servable ends the install with
+the reason instead of reporting a green run over a dashboard nobody can open.
+
 ## Runtime domain
 
 holistic is portable: it has no hardcoded hostname and runs same-origin behind Caddy on
@@ -163,8 +186,10 @@ holistic                        CLI entry point
 services/manifest               install order
 services/<name>/install.sh      per-service setup
 services/<name>/ui/             optional dashboard UI (a @holisdk/ui plugin)
+services/dashboard/lib/         shared shell/python libraries the CLI and the wrappers source
 holisdk/                        project-neutral SDK — @holisdk/ui (its own README)
 frontend/app/                   dashboard SPA (@holistic/app), consumes @holisdk/ui
+tools/                          checks that measure a host rather than describe it
 ```
 
 The pnpm workspace root is this repo root; it spans `holisdk/*` and `frontend/app`. `holisdk`
