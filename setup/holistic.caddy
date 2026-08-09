@@ -11,6 +11,13 @@
 # there — the same contract every delivered *.caddy shares. The static SPA fallback (root/file_server)
 # belongs to that edge shell, so it is deliberately NOT repeated here.
 #
+# THE INSTANCE ROOT IS NOT CLAIMED HERE, and no delivered route may claim it: the root of an instance
+# belongs to the landscape's root application — this dashboard — and the edge shell serves it from the
+# serve root the package's `web.root` stamp declares (/opt/holistic/www, the landscape convention),
+# answering 503 by name when that face is absent. A route that served without a path matcher would
+# answer before that block and hand a browser one service's interface at the instance root; that is
+# the state measured on production on 2026-08-09, and `holistic setup dashboard` now refuses it.
+#
 # holistic is the landscape's own dashboard — the root app of a holistic instance. Its backend
 # answers the WHOLE /api/* prefix (not the per-service /api/services/<id>/* a uniform service takes),
 # so its route is a catch-all /api/* block, on the loopback port its unit declares (8770). A more

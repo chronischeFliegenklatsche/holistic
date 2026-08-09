@@ -17,6 +17,9 @@ MCP_DIR="/etc/holistic/mcp.d"
 
 # Shared provisioning logic (single source of truth, also used by the sudo wrappers).
 source "$DASHBOARD_DIR/lib/holistic-user.sh"
+# What the instance root answers with, and from where — the same declaration the dashboard install
+# reads, so `status` reports the state of the very directory the edge serves.
+source "$DASHBOARD_DIR/lib/holistic-serve.sh"
 
 usage() {
     cat <<'EOF'
@@ -377,7 +380,7 @@ cmd_lifecycle() {
 }
 
 cmd_status() {
-    local u state
+    local u state root_www reason claims
     for u in $HOLISTIC_UNITS; do
         state="$(systemctl is-active "$u" 2>/dev/null || true)"
         printf '  %-20s %s\n' "$u" "${state:-unknown}"
@@ -385,6 +388,21 @@ cmd_status() {
     if systemctl cat cloudflared >/dev/null 2>&1; then
         state="$(systemctl is-active cloudflared 2>/dev/null || true)"
         printf '  %-20s %s\n' "cloudflared" "${state:-unknown} (sxgate tunnel)"
+    fi
+    # A RUNNING BACKEND IS NOT A REACHABLE DASHBOARD. The units above say the program answers; this
+    # says whether the instance has a FACE at all. Both were reported together for the first time
+    # after a host was found on 2026-08-09 whose API answered 200 while the instance root had no
+    # dashboard on it — the delivery had carried the built face and never installed it, and nothing
+    # in this status said so. A face that did not arrive is an incomplete delivery and is named here.
+    root_www="$(holistic_root_app_www)"
+    if reason="$(holistic_serve_root_check "$root_www" 2>&1)"; then
+        printf '  %-20s %s\n' "instance root" "serving the $HOLISTIC_ROOT_APP dashboard from $root_www"
+    else
+        printf '  %-20s %s\n' "instance root" "NO FACE — $reason"
+    fi
+    if ! claims="$(holistic_edge_root_claims)"; then
+        printf '  %-20s %s\n' "instance root" "CLAIMED by a per-service route — another service would answer at the root:"
+        printf '%s\n' "$claims" | sed 's/^/                       /'
     fi
 }
 
