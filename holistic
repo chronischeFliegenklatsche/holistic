@@ -380,7 +380,7 @@ cmd_lifecycle() {
 }
 
 cmd_status() {
-    local u state root_www reason claims
+    local u state root_www reason claims judged
     for u in $HOLISTIC_UNITS; do
         state="$(systemctl is-active "$u" 2>/dev/null || true)"
         printf '  %-20s %s\n' "$u" "${state:-unknown}"
@@ -400,9 +400,12 @@ cmd_status() {
     else
         printf '  %-20s %s\n' "instance root" "NO FACE — $reason"
     fi
-    if ! claims="$(holistic_edge_root_claims)"; then
-        printf '  %-20s %s\n' "instance root" "CLAIMED by a per-service route — another service would answer at the root:"
+    judged=0; claims="$(holistic_edge_root_claims 2>&1)" || judged=$?
+    if [[ "$judged" == 1 ]]; then
+        printf '  %-20s %s\n' "instance root" "a per-service route would answer here instead of the dashboard:"
         printf '%s\n' "$claims" | sed 's/^/                       /'
+    elif [[ "$judged" != 0 ]]; then
+        printf '  %-20s %s\n' "instance root" "routes not judged — $claims"
     fi
 }
 

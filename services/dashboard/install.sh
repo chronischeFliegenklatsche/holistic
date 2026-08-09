@@ -15,6 +15,10 @@ REPO_ROOT="$(cd "$HERE/../.." && pwd)"
 # serves nothing while its face sits in place (see lib/holistic-serve.sh for what was measured).
 # shellcheck source=lib/holistic-serve.sh
 source "$HERE/lib/holistic-serve.sh"
+# This script runs as root, empties a serve root and hands directories to the service account. The
+# check seams that let a fixture host be built elsewhere must not survive into that, whoever exported
+# them and however this script was reached.
+holistic_refuse_test_seam || { echo "[dashboard] ERROR: refusing to install against a fixture path (reason above)" >&2; exit 1; }
 APP="$HOLISTIC_SERVICE_ROOT/$HOLISTIC_ROOT_APP"
 WWW="$(holistic_root_app_www)"
 VENV="$APP/venv"
@@ -150,30 +154,45 @@ install -d /etc/caddy
 install -d "$HOLISTIC_EDGE_CONF_DIR"   # drop-in dir for per-service routes (e.g. hostek); imported by the edge
 
 # NO OTHER SERVICE ANSWERS AT THE INSTANCE ROOT. The drop-ins are imported inside this host's one
-# site block, so a route file that serves without a path matcher would answer the root before the
+# site block, so a route file that serves without a path of its own would answer the root before the
 # edge's own root block does — a browser asking for the instance would get that service's interface.
-# The directory is therefore judged BEFORE the edge is written, and a claim is named to its owner
-# rather than silently overwritten or served.
-if ! claims="$(holistic_edge_root_claims)"; then
-    echo "[dashboard] ERROR: a per-service route file claims the instance root, which belongs to the" >&2
-    echo "[dashboard]        $HOLISTIC_ROOT_APP dashboard. A route serves only under its own path" >&2
-    echo "[dashboard]        (handle /api/services/<id>/*). Offending lines:" >&2
-    printf '%s\n' "$claims" | sed 's/^/[dashboard]        /' >&2
+# The files are therefore judged BEFORE the edge is written, each by name, and a refusal is reported
+# to its owner rather than silently overwritten or served. A judgement that could not be made is not
+# a pass either: the edge is not written on a host where the routes could not be read.
+judged=0; claims="$(holistic_edge_root_claims)" || judged=$?
+if [[ "$judged" != 0 ]]; then
+    if [[ "$judged" == 1 ]]; then
+        echo "[dashboard] ERROR: a per-service route file cannot be imported by this host's edge. A" >&2
+        echo "[dashboard]        route serves only under its own path (handle /api/services/<id>/*);" >&2
+        echo "[dashboard]        the instance root belongs to the $HOLISTIC_ROOT_APP dashboard:" >&2
+        printf '%s\n' "$claims" | sed 's/^/[dashboard]        /' >&2
+    else
+        echo "[dashboard] ERROR: the per-service route files could not be judged (reason above) —" >&2
+        echo "[dashboard]        refusing to write an edge whose instance root cannot be shown to be" >&2
+        echo "[dashboard]        this dashboard's." >&2
+    fi
     exit 1
 fi
 
-# The edge is generated from the one declaration (lib/holistic-serve.sh), and PROVEN to parse before
+# The edge is generated from the one declaration (lib/holistic-serve.sh), and PROVEN to load before
 # it is put in place: `systemctl reload caddy` keeps the running config and reports success when the
 # new file is broken, so an unvalidated write is exactly how a host keeps answering with yesterday's
-# edge while the install claims to have changed it.
+# edge while the install claims to have changed it. The validation runs against a throwaway data
+# directory: validating a site with `tls internal` otherwise materialises a local certificate
+# authority — a private key this install has no business creating in root's home.
 holistic_edge_caddyfile_text > /etc/caddy/Caddyfile.new
 chmod 0644 /etc/caddy/Caddyfile.new
-if ! out="$(caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile.new 2>&1)"; then
-    rm -f /etc/caddy/Caddyfile.new
-    echo "[dashboard] ERROR: the generated edge is not a valid Caddy configuration — not installed:" >&2
-    printf '%s\n' "$out" | tail -20 >&2
+caddyhome="$(mktemp -d)"
+if ! out="$(HOME="$caddyhome" XDG_DATA_HOME="$caddyhome" XDG_CONFIG_HOME="$caddyhome" \
+            caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile.new 2>&1)"; then
+    rm -rf "$caddyhome"; rm -f /etc/caddy/Caddyfile.new
+    echo "[dashboard] ERROR: this host's edge — the generated site and the route files it imports —" >&2
+    echo "[dashboard]        is not a loadable Caddy configuration; nothing was installed. The error" >&2
+    echo "[dashboard]        below names the file and line at fault:" >&2
+    printf '%s\n' "$out" | tail -20 | sed 's/^/[dashboard]        /' >&2
     exit 1
 fi
+rm -rf "$caddyhome"
 mv /etc/caddy/Caddyfile.new /etc/caddy/Caddyfile
 systemctl reload caddy 2>/dev/null || systemctl restart caddy \
     || { echo "[dashboard] ERROR: caddy did not take the new edge (reload and restart both failed) — the instance root still answers with the previous configuration" >&2; exit 1; }

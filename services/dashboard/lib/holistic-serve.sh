@@ -21,16 +21,31 @@
 # so a delivered host and a hand-installed host answer the root with the same application.
 HOLISTIC_ROOT_APP="holistic"
 
-# Where services are installed on a host (/opt/<repo>/venv, /opt/<repo>/www). The environment
-# override is a TEST SEAM only — it lets a check build a whole fixture host under a temporary root
-# without a second copy of the serve convention. `sudo` resets the environment for the real install,
-# so nothing on a live host can be pointed elsewhere by an exported variable.
-HOLISTIC_SERVICE_ROOT="${HOLISTIC_SERVICE_ROOT:-/opt}"
+# Where services are installed on a host (/opt/<repo>/venv, /opt/<repo>/www), and where the other
+# services drop their own routes. Both have an environment override, and both overrides are a TEST
+# SEAM: they let a check build a whole fixture host under a temporary directory without a second copy
+# of the serve convention. A privileged install REFUSES to run while one is set
+# (holistic_refuse_test_seam) — it deletes what stands in the serve root and hands a tree to the
+# service account, and neither belongs anywhere a variable happened to point.
+HOLISTIC_SERVICE_ROOT_DEFAULT="/opt"
+HOLISTIC_EDGE_CONF_DIR_DEFAULT="/etc/caddy/conf.d"
+HOLISTIC_SERVICE_ROOT="${HOLISTIC_SERVICE_ROOT:-$HOLISTIC_SERVICE_ROOT_DEFAULT}"
+HOLISTIC_EDGE_CONF_DIR="${HOLISTIC_EDGE_CONF_DIR:-$HOLISTIC_EDGE_CONF_DIR_DEFAULT}"
 
-# The directory the other services drop their own routes into, imported by the edge below and judged
-# before it is written. One name, three readers (the edge, the judge, the installer). The override is
-# the same test seam as above.
-HOLISTIC_EDGE_CONF_DIR="${HOLISTIC_EDGE_CONF_DIR:-/etc/caddy/conf.d}"
+# holistic_refuse_test_seam — 0 when this process addresses the host's own directories, 1 with the
+# named seam on stderr otherwise. Called by anything that WRITES.
+holistic_refuse_test_seam() {
+    local bad=0
+    if [[ "$HOLISTIC_SERVICE_ROOT" != "$HOLISTIC_SERVICE_ROOT_DEFAULT" ]]; then
+        echo "HOLISTIC_SERVICE_ROOT is set to '$HOLISTIC_SERVICE_ROOT' — that is a seam for checks against a fixture host, not a setting; an install writes to $HOLISTIC_SERVICE_ROOT_DEFAULT and deletes what stands in its serve root" >&2
+        bad=1
+    fi
+    if [[ "$HOLISTIC_EDGE_CONF_DIR" != "$HOLISTIC_EDGE_CONF_DIR_DEFAULT" ]]; then
+        echo "HOLISTIC_EDGE_CONF_DIR is set to '$HOLISTIC_EDGE_CONF_DIR' — that is a seam for checks against a fixture host, not a setting; this host's routes live in $HOLISTIC_EDGE_CONF_DIR_DEFAULT" >&2
+        bad=1
+    fi
+    return "$bad"
+}
 
 # holistic_service_www <repo> — THE serve-root convention of the landscape: a service's web face is
 # served from /opt/<repo>/www, symmetric to the /opt/<repo>/venv its program is installed into. The
@@ -56,19 +71,34 @@ holistic_root_app_www() {
 # directories traversable, files readable for every reader (a+rX), whoever built the tree and under
 # whatever umask. World-read needs no knowledge of the webserver's account — which is instance
 # configuration this repository does not carry — and makes the tree reachable for any edge identity.
+#
+# The tree is not enough: a reader walks EVERY directory on the way, so one unreadable parent makes a
+# perfectly readable serve root unreachable. The walk therefore continues upward — but only inside
+# this service's own territory, never up to /opt itself or beyond, because opening a system directory
+# is not a repair this install is entitled to make. A parent above that is only ever REPORTED.
 holistic_serve_root_readable() {  # <serve-root>
+    local dir
     chmod -R a+rX "$1"
+    dir="$(dirname -- "$1")"
+    while [[ "$dir" == "$HOLISTIC_SERVICE_ROOT"/* ]]; do
+        chmod a+x "$dir" 2>/dev/null || true
+        dir="$(dirname -- "$dir")"
+    done
 }
 
 # holistic_serve_root_check <serve-root> — PROVE the edge can read the start page. A face the
 # webserver cannot read is a 404 over a page that is present, which is not a delivered face either;
 # an install that copied files and stopped there has proven nothing. Running as root we DROP to
 # `nobody` — the nologin account every host has — and read index.html: if `nobody` can read it, the
-# edge can too, whatever account it runs under. Unprivileged (the status path, and the fixture check)
-# we prove the same role property on the mode bits. The named reason goes to stderr and the function
-# RETURNS non-zero — it never exits — so each caller decides what to report first.
+# edge can too, whatever account it runs under. That single test covers the whole path at once, so
+# when it FAILS the same walk the reader makes is repeated on the mode bits to name the one directory
+# or file that stops it — an unnamed refusal would send somebody looking at the wrong end of the path.
+# Unprivileged (the status line, and the fixture check) no drop is possible, so the walk IS the proof:
+# every directory from the service root down must be traversable by others and the start page
+# readable by them. The named reason goes to stderr and the function RETURNS non-zero — it never
+# exits — so each caller decides what to report first.
 holistic_serve_root_check() {  # <serve-root> → 0 if the edge can read the start page, else 1
-    local root="$1" index="$1/index.html" mode
+    local root="$1" index="$1/index.html" mode d chain=() dropped=0
     [[ -d "$root" ]] || {
         echo "the serve root $root does not exist — the root application's face is not installed on this host (nothing to serve at the instance root)" >&2
         return 1
@@ -79,35 +109,115 @@ holistic_serve_root_check() {  # <serve-root> → 0 if the edge can read the sta
     }
     if [[ "$(id -u)" == 0 ]] && command -v runuser >/dev/null 2>&1 && getent passwd nobody >/dev/null 2>&1; then
         runuser -u nobody -- test -r "$index" && return 0
-        echo "the start page $index is NOT readable by an unprivileged reader ('nobody') — the webserver would answer 404 over a present page; the serve root's permissions do not match its public role" >&2
+        dropped=1
+    fi
+    d="$root"
+    while [[ "$d" == "$HOLISTIC_SERVICE_ROOT"/* ]]; do
+        chain=("$d" "${chain[@]}")
+        d="$(dirname -- "$d")"
+    done
+    chain=("$HOLISTIC_SERVICE_ROOT" "${chain[@]}")
+    for d in "${chain[@]}"; do
+        mode="$(stat -c %a "$d" 2>/dev/null || echo 0)"
+        [[ "$(( 8#${mode:-0} & 1 ))" == 1 ]] && continue
+        echo "the directory $d is not traversable by other readers (mode $mode) — the webserver never reaches the start page below it (404 over a present page)" >&2
+        return 1
+    done
+    mode="$(stat -c %a "$index" 2>/dev/null || echo 0)"
+    if [[ "$(( 8#${mode:-0} & 4 ))" != 4 ]]; then
+        echo "the start page $index lacks other-read (mode $mode) — the webserver could not read it (404 over a present page)" >&2
         return 1
     fi
-    mode="$(stat -c %a "$index" 2>/dev/null || echo 0)"
-    [[ "$(( 8#${mode:-0} & 4 ))" == 4 ]] && return 0
-    echo "the start page $index lacks other-read (mode $mode) — the webserver could not read it (404 over a present page)" >&2
+    [[ "$dropped" == 1 ]] || return 0
+    echo "the start page $index is NOT readable by an unprivileged reader ('nobody') although every mode on the way permits it — something outside the mode bits denies it (an access control list, or a mount option); the webserver would answer 404 over a present page" >&2
     return 1
 }
 
 # ── NO OTHER SERVICE ANSWERS AT THE INSTANCE ROOT ────────────────────────────────────────────────
 # Per-service route files (conf.d drop-ins) are imported INSIDE this host's one site block, so a
-# drop-in that serves without a path matcher answers before the edge's own root block and hands a
-# browser another service's interface at the instance root. That is precisely the state measured on
-# production. A route file therefore serves only UNDER ITS OWN PATH; the two shapes that break that
-# rule are a block with no matcher (`handle {` / `route {`) and a top-level file server or responder.
+# drop-in that serves without a path of its own answers the instance root — a browser asking for the
+# instance gets that service's interface, which is precisely the state measured on production. A
+# route file therefore serves only UNDER ITS OWN PATH.
 #
-# holistic_edge_root_claims [<conf-dir>] — print every offending file with its line, return 1 if any,
-# 0 when the directory is clean or absent. Nothing is rewritten here: a foreign file is named to its
-# owner, never silently edited.
-holistic_edge_root_claims() {  # [<conf-dir>] → 0 clean, 1 with the claims on stdout
-    local dir="${1:-$HOLISTIC_EDGE_CONF_DIR}" hits
+# THE JUDGE READS THE ROUTES, NOT THE TEXT. Searching the text for suspicious words is guessing at a
+# grammar: `handle /*`, `handle_path /*`, a named matcher that matches everything, and a bare
+# `redir / …` all reach the root while looking nothing alike, and a path-scoped `respond` or a
+# `handle` nested inside a path-scoped block look dangerous and are not. Both mistakes are expensive
+# — one lets a service take the instance root, the other refuses to install a dashboard over a route
+# file this repository does not own. So each file is handed to Caddy's OWN adapter and the resulting
+# routes are judged: a route is acceptable when it carries a path that excludes the root, and a
+# handler reachable without such a path claims the root. Blocks that merely wrap other routes
+# (`route { … }`, `handle { … }`) are followed inward, so only what actually SERVES is judged.
+
+# The route judge, run over the adapted JSON on stdin: exit 1 when some handler is reachable without
+# a path of its own, 0 when every one of them is under a path that is not the root.
+HOLISTIC_ROUTE_JUDGE_PY='
+import json, sys
+
+ROOT_PATHS = ("/", "*", "/*")
+
+def scoped(route):
+    """True when this route can only be reached under a path that is not the instance root."""
+    sets = route.get("match") or []
+    if not sets:
+        return False                      # no matcher at all — every request reaches it
+    for one in sets:                      # match sets are alternatives: one unscoped set is enough
+        paths = one.get("path") or []
+        if not paths or any(p in ROOT_PATHS for p in paths):
+            return False
+    return True
+
+def claims(routes, under_path):
+    for route in routes:
+        here = under_path or scoped(route)
+        for handler in route.get("handle") or []:
+            if handler.get("handler") == "subroute":
+                if claims(handler.get("routes") or [], here):
+                    return True
+            elif not here:
+                return True
+    return False
+
+config = json.load(sys.stdin)
+servers = ((config.get("apps") or {}).get("http") or {}).get("servers") or {}
+sys.exit(1 if any(claims(s.get("routes") or [], False) for s in servers.values()) else 0)
+'
+
+# holistic_edge_root_claims [<conf-dir>] — judge every route file in the directory. Prints one line
+# per file that may not be imported, and returns: 0 clean (or nothing to judge), 1 a file was
+# refused, 2 the judgement could not be made and says why (never a silent pass — a check that cannot
+# run is not a check that passed). Nothing is ever rewritten: a foreign file is named to its owner.
+holistic_edge_root_claims() {  # [<conf-dir>] → 0 clean, 1 refused (reasons on stdout), 2 cannot judge
+    local dir="${1:-$HOLISTIC_EDGE_CONF_DIR}" f tmp json files=() found=0
     [[ -d "$dir" ]] || return 0
-    # -H: name the FILE even when the directory holds exactly one — the point of the report is whose
-    # route file it is, and a lone "handle {" tells its owner nothing.
-    hits="$(grep -HnE '^[[:space:]]*(handle|route)[[:space:]]*\{|^(root|file_server|respond)([[:space:]]|$)' \
-        "$dir"/*.caddy 2>/dev/null || true)"
-    [[ -n "$hits" ]] || return 0
-    printf '%s\n' "$hits"
-    return 1
+    # A directory this reader cannot list is not an empty one. Reporting it clean is how a check
+    # comes back green for the one host where it could not look — say so instead.
+    [[ -r "$dir" && -x "$dir" ]] || { echo "the route directory $dir cannot be read by this user — the per-service routes cannot be judged" >&2; return 2; }
+    files=("$dir"/*.caddy)
+    [[ -e "${files[0]}" ]] || return 0
+    command -v caddy   >/dev/null 2>&1 || { echo "caddy is not installed — the per-service routes cannot be judged" >&2; return 2; }
+    command -v python3 >/dev/null 2>&1 || { echo "python3 is not installed — the per-service routes cannot be judged" >&2; return 2; }
+    tmp="$(mktemp -d)" || { echo "no temporary directory to judge the per-service routes in" >&2; return 2; }
+    for f in "${files[@]}"; do
+        # Each file is judged ALONE, inside the same kind of site block the edge imports it into, so
+        # the report names the file that must be fixed instead of the directory it lies in. The
+        # address is a placeholder: nothing is served, the configuration is only adapted to routes.
+        printf 'http://127.0.0.1:1 {\n\timport %s\n}\n' "$f" > "$tmp/probe.caddy"
+        if ! json="$(HOME="$tmp" XDG_DATA_HOME="$tmp" XDG_CONFIG_HOME="$tmp" \
+                     caddy adapt --adapter caddyfile --config "$tmp/probe.caddy" 2>"$tmp/err")"; then
+            printf '%s: not valid Caddy configuration (%s) — this host cannot load an edge that imports it\n' \
+                "$f" "$(tr '\n\t' '  ' < "$tmp/err" | cut -c1-200)"
+            found=1
+            continue
+        fi
+        if ! printf '%s' "$json" | python3 -c "$HOLISTIC_ROUTE_JUDGE_PY"; then
+            printf '%s: serves without a path of its own — it would answer at the instance root, which belongs to the %s dashboard\n' \
+                "$f" "$HOLISTIC_ROOT_APP"
+            found=1
+        fi
+    done
+    rm -rf "$tmp"
+    return "$found"
 }
 
 # ── THE HOST EDGE ────────────────────────────────────────────────────────────────────────────────
