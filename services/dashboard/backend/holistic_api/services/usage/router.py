@@ -11,10 +11,13 @@ storage (Speicher) — behind one drop-in surface, so load and capacity can be j
 whole landscape from one place.
 
 Like the Configuration tab this is an ADMIN surface (consumption telemetry is a cross-service
-operations concern, not a normal-user one), so the whole router is gated by require_admin. The
-service tabs stay about the user's experience, never the telemetry. The service only REPORTS;
-the evaluation — per-service metrics and landscape totals per kind — is computed HERE, outside
-the services, over a purely passive pool.
+operations concern, not a normal-user one), so the whole router is gated by the holistic
+dashboard's own declared right (setup/holistic.json → hp_holistic_usage). require_permission
+passes every admin and, additively, any non-admin the central rights administration granted the
+right to, so an admin may delegate consumption oversight without handing out full admin; ungranted
+it is admin-only, exactly as before. The service tabs stay about the user's experience, never the
+telemetry. The service only REPORTS; the evaluation — per-service metrics and landscape totals per
+kind — is computed HERE, outside the services, over a purely passive pool.
 """
 from __future__ import annotations
 
@@ -23,12 +26,13 @@ from typing import Any
 
 from fastapi import APIRouter, Depends
 
-from ...auth.deps import require_admin
+from ...auth.deps import require_permission
 from ...config import settings
 from ..dropins import SERVICE_RE, read_manifest_dir
 from . import reporters
 
-router = APIRouter(prefix="/api/services/usage", tags=["usage"], dependencies=[Depends(require_admin)])
+require_usage = require_permission("hp_holistic_usage")
+router = APIRouter(prefix="/api/services/usage", tags=["usage"], dependencies=[Depends(require_usage)])
 
 # SERVICE_RE is the shared id grammar (dropins) — the join key of the whole landscape (plugin id
 # == directory == manifest stem == pool-file stem); metrics use their own id grammar below.

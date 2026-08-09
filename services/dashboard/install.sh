@@ -87,11 +87,18 @@ systemctl daemon-reload
 systemctl enable holistic-dashboard >/dev/null 2>&1 || true
 systemctl restart holistic-dashboard
 
-# Rights standard: declare samba's permissions (drop-in) + create their backing groups.
-# `holistic setup` reconciles default-on rights for existing users afterwards.
-echo "[dashboard] declaring samba permissions..."
+# Rights standard: declare the dashboard's own rights + samba's (drop-ins) + create their backing
+# groups. `holistic setup` reconciles default-on rights for existing users afterwards.
+#   - holistic.json is the dashboard's OWN manifest (hp_holistic_users/config/usage), the exact file
+#     the delivery chain ships in the artifact (setup/holistic.json → the receiver drops it into
+#     /etc/holistic/permissions.d/holistic.json). Installing it from that same single source here
+#     means the interactive `holistic setup` path and the unattended delivery path declare identical
+#     rights — the central rights administration lists holistic alongside every other service.
+echo "[dashboard] declaring permissions..."
 install -d -o holistic -g holistic -m 0755 /etc/holistic/permissions.d
+install -m 0644 "$REPO_ROOT/setup/holistic.json" /etc/holistic/permissions.d/holistic.json
 install -m 0644 "$HERE/permissions/samba.json" /etc/holistic/permissions.d/samba.json
+python3 "$HERE/lib/holistic-perms.py" validate /etc/holistic/permissions.d
 python3 "$HERE/lib/holistic-perms.py" ensure-groups /etc/holistic/permissions.d
 
 # Configuration standard (the mirror of the rights standard): services DECLARE their settings

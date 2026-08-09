@@ -1,0 +1,35 @@
+{
+  "service": "holistic",
+  "version": 1,
+  "categories": [
+    {
+      "id": "administration",
+      "label": "Dashboard administration",
+      "description": "Central, cross-service administration surfaces the dashboard exposes. Each right is admin-delegatable: an admin always holds it, and it can be granted to a non-admin in the central rights administration without making them a full admin.",
+      "permissions": [
+        {
+          "id": "users",
+          "label": "Manage users",
+          "description": "Open the central user administration: list accounts, delete accounts, and view pending invitations.",
+          "group": "hp_holistic_users",
+          "default": false,
+          "dangerous": true
+        },
+        {
+          "id": "config",
+          "label": "Configure services",
+          "description": "Open the central Configuration tab and change every service's admin-tunable settings.",
+          "group": "hp_holistic_config",
+          "default": false
+        },
+        {
+          "id": "usage",
+          "label": "View consumption",
+          "description": "Open the central Consumption tab and read every service's AI-token, compute and storage usage.",
+          "group": "hp_holistic_usage",
+          "default": false
+        }
+      ]
+    }
+  ]
+}

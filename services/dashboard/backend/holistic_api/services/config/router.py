@@ -29,14 +29,19 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from ...auth.deps import csrf_guard, require_admin
+from ...auth.deps import csrf_guard, require_permission
 from ...config import settings
 from ... import config_pool
 from ..dropins import SERVICE_RE, read_manifest_dir
 
 # Configuration is an ADMIN surface by definition (the law: "insbesondere durch Admins"), so the
-# whole router is gated — exactly like routers/admin.py — and the mutating route adds CSRF.
-router = APIRouter(prefix="/api/services/config", tags=["config"], dependencies=[Depends(require_admin)])
+# whole router is gated — exactly like routers/admin.py — and the mutating route adds CSRF. The
+# gate is the holistic dashboard's own declared right (setup/holistic.json → hp_holistic_config):
+# require_permission passes every admin and, additively, any non-admin the central rights
+# administration granted the right to — so an admin may delegate service configuration without
+# handing out full admin. Ungranted, it is admin-only, exactly as before.
+require_config = require_permission("hp_holistic_config")
+router = APIRouter(prefix="/api/services/config", tags=["config"], dependencies=[Depends(require_config)])
 
 # Same rules the validator (lib/holistic-config.py) enforces at install time. Re-checked here
 # because /etc/holistic/config.d is a drop-in dir: a manifest may land without ever having been
